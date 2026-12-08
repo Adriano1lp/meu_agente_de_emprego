@@ -713,7 +713,8 @@ def test_refresh_monta_access_do_banco_sem_estender_familia(isolated_db, monkeyp
     raw = _assert_refresh_cookie(_set_cookies(login)[0], max_age=REFRESH_TOKEN_IDLE_DAYS * 86400)
     token_hash = _sha256(raw)
     fixed_family = "2030-01-01T00:00:00+00:00"
-    short_idle = "2026-12-01T00:00:00+00:00"
+    # Ainda no futuro, e diferente do novo ocioso (agora + REFRESH_TOKEN_IDLE_DAYS).
+    short_idle = (datetime.now(UTC) + timedelta(days=1)).replace(microsecond=0).isoformat()
     _update_token(
         isolated_db,
         token_hash,

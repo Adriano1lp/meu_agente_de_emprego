@@ -12,6 +12,8 @@ from typing import Any
 
 import httpx
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from starlette.datastructures import MutableHeaders
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -34,7 +36,7 @@ from config import (
     get_user_output_dir,
 )
 from cors_middleware import DynamicCORSMiddleware
-from database.generated_file_names import is_safe_generated_file_name
+from database.generated_file_names import caminho_pdf_proibido, is_safe_generated_file_name
 from database.repository import (
     count_embedding_chunks,
     count_generated_files,
@@ -137,6 +139,38 @@ _INPUT_EXCEPTION_NAMES = frozenset({"OutputParserException"})
 
 app = FastAPI(title=APP_NAME, version=APP_VERSION)
 
+_EMPRESA_VAZIA = "Nome da empresa nao pode ser vazio"
+_EMPRESA_LONGA = "Nome da empresa deve ter no maximo 100 caracteres"
+_PDF_CAMINHO_INVALIDO = "Caminho de arquivo invalido"
+
+
+def _detalhe_empresa_carta(exc: RequestValidationError) -> str | None:
+    """400 string só para tamanho de empresa. Outros erros deste POST continuam 422."""
+    erros = list(exc.errors())
+    if len(erros) != 1:
+        return None
+    erro = erros[0]
+    local = erro.get("loc") or ()
+    if not local or local[-1] != "empresa":
+        return None
+    if erro.get("type") == "string_too_long":
+        return _EMPRESA_LONGA
+    if erro.get("type") == "string_too_short":
+        return _EMPRESA_VAZIA
+    return None
+
+
+@app.exception_handler(RequestValidationError)
+async def _validacao_da_requisicao(
+    request: Request,
+    exc: RequestValidationError,
+) -> JSONResponse:
+    if request.method == "POST" and request.url.path == "/users/me/cover-letter":
+        detalhe = _detalhe_empresa_carta(exc)
+        if detalhe is not None:
+            return JSONResponse(status_code=400, content={"detail": detalhe})
+    return await request_validation_exception_handler(request, exc)
+
 _AUTH_NO_STORE_PATHS = {
     "/auth/login",
     "/auth/register",
@@ -175,7 +209,11 @@ class RequestData(BaseModel):
 
 
 class CoverLetterRequest(BaseModel):
-    empresa: str
+    """Empresa da carta avulsa. Strip e 1–100 caracteres; o 400 é tratado abaixo."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    empresa: str = Field(min_length=1, max_length=100)
 
 
 class DevelopmentPlanGenerateRequest(BaseModel):
@@ -820,11 +858,15 @@ def rebuild_embeddings(user_id: str = Depends(_require_terms_accepted)) -> dict[
 _FILE_NOT_FOUND_DETAIL = "Arquivo nao encontrado"
 
 
-@app.get("/users/me/files/{file_name}")
+@app.get("/users/me/files/{file_name:path}")
 def download_user_file(
     file_name: str,
     user_id: str = Depends(_require_jwt_terms_accepted),
 ) -> Response:
+    # Rejeita '.', '..' e segmento vazio antes de banco, disco ou object storage.
+    if caminho_pdf_proibido(file_name):
+        raise HTTPException(status_code=400, detail=_PDF_CAMINHO_INVALIDO)
+
     if not is_safe_generated_file_name(file_name) or not user_owns_generated_file(
         user_id,
         file_name,
@@ -1087,9 +1129,7 @@ def generate_user_cover_letter(
     request: Request,
     user_id: str = Depends(_require_terms_accepted),
 ) -> dict[str, str]:
-    empresa = payload.empresa.strip()
-    if not empresa:
-        raise HTTPException(status_code=400, detail="Nome da empresa nao pode ser vazio")
+    empresa = payload.empresa
 
     try:
         carta = generate_cover_letter(empresa, user_id)
@@ -1391,6 +1431,8 @@ def _probe_candidate_context(
 
 def _read_owned_generated_pdf(user_id: str, file_name: str) -> bytes | None:
     """Lê o PDF do dono. Não usa file_path/object_key gravados no banco."""
+    if caminho_pdf_proibido(file_name):
+        return None
     output_dir = get_user_output_dir(user_id).resolve()
     candidate = output_dir / file_name
     resolved = candidate.resolve()
