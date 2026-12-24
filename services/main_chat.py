@@ -55,6 +55,8 @@ _PLACEHOLDER_DATA_ATUAL = re.compile(
     r"\[\s*data\s+atual\s*\]|(?<![\w\[])data\s+atual(?![\w\]])",
     re.IGNORECASE,
 )
+# Linha do texto canonico do CV estruturado. Nao e cargo ja exercido.
+_LINHA_CARGOS_ALVO = re.compile(r"(?im)^[ \t]*Cargos-alvo:[^\n]*(?:\n|$)")
 
 
 class Vaga(BaseModel):
@@ -384,11 +386,17 @@ prompt_carta_apresentacao = PromptTemplate(
 
         Objetivo:
         Criar uma carta de apresentacao profissional, objetiva e aderente ao perfil do candidato.
+        Esta geracao e avulsa: somente a empresa foi informada.
+        Nenhuma vaga e nenhum cargo-alvo foram informados.
 
         Regras:
         - {regra_dado_nao_confiavel}
         - Escreva em primeira pessoa.
         - Use apenas informacoes presentes no contexto do candidato.
+        - Cite somente a empresa e o perfil do curriculo do candidato.
+        - Nao cite, nao invente e nao assuma vaga, cargo-alvo ou posicao pretendida.
+        - Cargos ja exercidos que aparecem no contexto podem ser mencionados como historico profissional.
+        - Mesmo que o curriculo mencione objetivos ou cargos-alvo, nao os apresente como a vaga desta carta.
         - Nao invente cargos, empresas, metricas, formacoes ou tecnologias.
         - Mencione a empresa alvo de forma natural.
         - Use tom profissional, direto e confiante.
@@ -401,7 +409,7 @@ prompt_carta_apresentacao = PromptTemplate(
 
         Prezados recrutadores da {empresa},
 
-        [Abertura com interesse pela empresa]
+        [Abertura com interesse pela empresa, sem citar vaga ou cargo-alvo]
 
         [Resumo profissional baseado no contexto]
 
@@ -520,12 +528,25 @@ def _agora_carta() -> datetime:
     return datetime.now(FUSO_CARTA)
 
 
+def contexto_carta_sem_vaga_informada(contexto: str) -> str:
+    """Remove cargos-alvo do CV estruturado. Cargos ja exercidos permanecem."""
+    sem_alvo = _LINHA_CARGOS_ALVO.sub("", contexto)
+    return re.sub(r"\n{3,}", "\n\n", sem_alvo).strip()
+
+
 def generate_cover_letter(company_name: str, user_id: str) -> str:
     empresa = company_name.strip()
     if not empresa:
         raise HTTPException(status_code=400, detail="Nome da empresa nao pode ser vazio")
 
-    contexto = _load_candidate_context(empresa, user_id)
+    contexto = contexto_carta_sem_vaga_informada(
+        _load_candidate_context(empresa, user_id),
+    )
+    if not contexto:
+        raise HTTPException(
+            status_code=400,
+            detail=EMPTY_CANDIDATE_CONTEXT_DETAIL,
+        )
     data = formatar_data_carta()
     carta = cadeia_carta_apresentacao.invoke({
         **_com_dados_nao_confiaveis(
