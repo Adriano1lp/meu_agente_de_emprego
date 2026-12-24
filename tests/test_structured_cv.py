@@ -1710,11 +1710,21 @@ def test_vigente_envia_texto_canonico_dentro_do_delimitador(
         "Ana Silva",
         origem="estruturado",
     )
-    for bloco in _contextos(analise, carta):
+    for bloco in (analise[1]["contexto"], analise[3]["contexto"]):
         _assert_dentro_do_delimitador(bloco, miolo)
         assert TAMPER_ARQUIVO not in bloco
         assert TELEFONE not in bloco
         assert "Ana Silva" not in bloco
+    miolo_carta = "\n".join(
+        linha for linha in miolo.splitlines() if not linha.startswith("Cargos-alvo:")
+    ).strip()
+    _assert_dentro_do_delimitador(carta[0]["contexto"], miolo_carta)
+    _assert_dentro_do_delimitador(carta[0]["contexto"], MARCADOR_CANONICO)
+    assert "Cargos-alvo:" not in carta[0]["contexto"]
+    assert "Analista de dados, Empresa Alfa" in carta[0]["contexto"]
+    assert TAMPER_ARQUIVO not in carta[0]["contexto"]
+    assert TELEFONE not in carta[0]["contexto"]
+    assert "Ana Silva" not in carta[0]["contexto"]
     assert MARCADOR_CANONICO not in analise[0]["vaga"]
 
 
